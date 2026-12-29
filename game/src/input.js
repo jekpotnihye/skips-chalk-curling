@@ -1,53 +1,67 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Mouse and keyboard input, normalised to logical 1280x720 coordinates.
+// Keyboard is a full alternative: arrows/A-D aim, Q/E turn, Space power and sweep,
+// C chalk mode, S/Shift sweep, H help, R restart, M mute, 1/2/3 difficulty.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+import { FIELD } from './config.js';
 
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+export function createInput(canvas) {
+  const state = {
+    mouseX: FIELD.width / 2, mouseY: FIELD.height / 2,
+    mouseDown: false, mouseMoved: 0,
+    keys: new Set(),
+    pressed: new Set(),       // keys pressed since last frame (edge-triggered)
+    clicked: null,            // { x, y, button } since last frame
+    released: false,          // mouse or Space released since last frame
+    anyGesture: false,
+  };
 
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
+  function toLogical(event) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / rect.width) * FIELD.width,
+      y: ((event.clientY - rect.top) / rect.height) * FIELD.height,
+    };
+  }
+
+  canvas.addEventListener('pointermove', (event) => {
+    const p = toLogical(event);
+    state.mouseMoved += Math.hypot(p.x - state.mouseX, p.y - state.mouseY);
+    state.mouseX = p.x; state.mouseY = p.y;
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    const p = toLogical(event);
+    state.mouseX = p.x; state.mouseY = p.y;
+    state.mouseDown = true;
+    state.anyGesture = true;
+    state.clicked = { x: p.x, y: p.y, button: event.button };
+    canvas.setPointerCapture?.(event.pointerId);
+  });
+  canvas.addEventListener('pointerup', () => {
+    state.mouseDown = false;
+    state.released = true;
+  });
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
   window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
+    const key = event.key.toLowerCase();
+    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) event.preventDefault();
+    if (!event.repeat) state.pressed.add(key === ' ' ? 'space' : key);
+    state.keys.add(key === ' ' ? 'space' : key);
+    state.anyGesture = true;
   });
   window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-  });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
+    const key = event.key.toLowerCase();
+    state.keys.delete(key === ' ' ? 'space' : key);
+    if (key === ' ') state.released = true;
   });
 
   return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
+    state,
+    isDown(...keys) { return keys.some((k) => state.keys.has(k)); },
+    wasPressed(...keys) { return keys.some((k) => state.pressed.has(k)); },
+    takeClick() { const c = state.clicked; state.clicked = null; return c; },
+    takeReleased() { const r = state.released; state.released = false; return r; },
+    takeMouseMoved() { const m = state.mouseMoved; state.mouseMoved = 0; return m; },
+    endFrame() { state.pressed.clear(); },
   };
 }
